@@ -21,6 +21,43 @@ from teleop.utils.episode_writer import EpisodeWriter
 from teleop.utils.ipc import IPC_Server
 from teleop.utils.motion_switcher import MotionSwitcher, LocoClientWrapper
 from sshkeyboard import listen_keyboard, stop_listening
+import numpy as np
+
+# Dummy controller for bypassing DDS interface
+class DummyArmController:
+    """A dummy arm controller that bypasses Unitree DDS interface"""
+    def __init__(self):
+        logger_mp.info("Initialize DummyArmController (bypassing DDS)...")
+        self.num_joints = 14  # Default for G1_29
+
+    def speed_gradual_max(self, t=5.0):
+        logger_mp.info("DummyArmController: speed_gradual_max called (no-op)")
+
+    def get_current_dual_arm_q(self):
+        """Return zeros as current joint angles"""
+        return np.zeros(self.num_joints)
+
+    def get_current_dual_arm_dq(self):
+        """Return zeros as current joint velocities"""
+        return np.zeros(self.num_joints)
+
+    def get_current_motor_q(self):
+        """Return zeros as current motor positions"""
+        return np.zeros(35)  # Full body joints
+
+    def ctrl_dual_arm(self, q_target, tauff_target):
+        """Log the control command but don't send to robot"""
+        logger_mp.debug(f"[DummyArmController] Would send - q_target: {q_target}, tauff_target: {tauff_target}")
+
+    def ctrl_dual_arm_go_home(self):
+        """No-op for go home"""
+        logger_mp.info("[DummyArmController] ctrl_dual_arm_go_home called (no-op)")
+
+# Dummy hand controller for bypassing hand hardware
+class DummyHandController:
+    """A dummy hand controller that bypasses hand hardware dependencies"""
+    def __init__(self, hand_type="unknown"):
+        logger_mp.info(f"Initialize DummyHandController for {hand_type} (bypassing hardware)...")
 
 # for simulation
 from unitree_sdk2py.core.channel import ChannelPublisher
@@ -86,6 +123,7 @@ if __name__ == '__main__':
     parser.add_argument('--sim', action = 'store_true', help = 'Enable isaac simulation mode')
     parser.add_argument('--ipc', action = 'store_true', help = 'Enable IPC server to handle input; otherwise enable sshkeyboard')
     parser.add_argument('--affinity', action = 'store_true', help = 'Enable high priority and set CPU affinity mode')
+    parser.add_argument('--bypass-dds', action='store_true', help='Bypass Unitree DDS interface (use dummy controller for testing)')
     # record mode and task info
     parser.add_argument('--record', action = 'store_true', help = 'Enable data recording mode')
     parser.add_argument('--task-dir', type = str, default = './utils/data/', help = 'path to save data')
@@ -133,32 +171,55 @@ if __name__ == '__main__':
                                      webrtc=camera_config['head_camera']['enable_webrtc'],
                                      webrtc_url=f"https://{args.img_server_ip}:{camera_config['head_camera']['webrtc_port']}/offer",
                                      )
-        
+
         # motion mode (G1: Regular mode R1+X, not Running mode R2+A)
         if args.motion:
             if args.input_mode == "controller":
                 loco_wrapper = LocoClientWrapper()
         else:
-            motion_switcher = MotionSwitcher()
-            status, result = motion_switcher.Enter_Debug_Mode()
-            logger_mp.info(f"Enter debug mode: {'Success' if status == 0 else 'Failed'}")
+            if not args.bypass_dds:
+                motion_switcher = MotionSwitcher()
+                status, result = motion_switcher.Enter_Debug_Mode()
+                logger_mp.info(f"Enter debug mode: {'Success' if status == 0 else 'Failed'}")
+            else:
+                logger_mp.info("Skipping MotionSwitcher in bypass mode")
 
         # arm
-        if args.arm == "G1_29":
-            arm_ik = G1_29_ArmIK()
-            arm_ctrl = G1_29_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
-        elif args.arm == "G1_23":
-            arm_ik = G1_23_ArmIK()
-            arm_ctrl = G1_23_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
-        elif args.arm == "H1_2":
-            arm_ik = H1_2_ArmIK()
-            arm_ctrl = H1_2_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
-        elif args.arm == "H1":
-            arm_ik = H1_ArmIK()
-            arm_ctrl = H1_ArmController(simulation_mode=args.sim)
+        if args.bypass_dds:
+            logger_mp.info("⚠️  Bypassing Unitree DDS interface - using DummyArmController")
+            arm_ik = G1_29_ArmIK()  # Still need IK solver
+            arm_ctrl = DummyArmController()
+        else:
+            if args.arm == "G1_29":
+                arm_ik = G1_29_ArmIK()
+                arm_ctrl = G1_29_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
+            elif args.arm == "G1_23":
+                arm_ik = G1_23_ArmIK()
+                arm_ctrl = G1_23_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
+            elif args.arm == "H1_2":
+                arm_ik = H1_2_ArmIK()
+                arm_ctrl = H1_2_ArmController(motion_mode=args.motion, simulation_mode=args.sim)
+            elif args.arm == "H1":
+                arm_ik = H1_ArmIK()
+                arm_ctrl = H1_ArmController(simulation_mode=args.sim)
 
         # end-effector
-        if args.ee == "dex3":
+        if args.bypass_dds:
+            logger_mp.info("⚠️  Bypassing hand controller initialization")
+            # Create dummy variables to avoid NameError in later code
+            left_hand_pos_array = None
+            right_hand_pos_array = None
+            dual_hand_data_lock = None
+            dual_hand_state_array = None
+            dual_hand_action_array = None
+            left_gripper_value = None
+            right_gripper_value = None
+            dual_gripper_data_lock = None
+            dual_gripper_state_array = None
+            dual_gripper_action_array = None
+            hand_ctrl = DummyHandController(hand_type=args.ee if args.ee else "none")
+            gripper_ctrl = DummyHandController(hand_type="gripper")
+        elif args.ee == "dex3":
             from teleop.robot_control.robot_hand_unitree import Dex3_1_Controller
             left_hand_pos_array = Array('d', 75, lock = True)      # [input]
             right_hand_pos_array = Array('d', 75, lock = True)     # [input]
@@ -203,7 +264,7 @@ if __name__ == '__main__':
                                            dual_hand_state_array, dual_hand_action_array, simulation_mode=args.sim)
         else:
             pass
-        
+
         # affinity mode (if you dont know what it is, then you probably don't need it)
         if args.affinity:
             import psutil
@@ -214,7 +275,7 @@ if __name__ == '__main__':
                 logger_mp.info("Set high priority successfully.")
             except psutil.AccessDenied:
                 logger_mp.warning("Failed to set high priority. Please run as root.")
-                
+
             for child in p.children(recursive=True):
                 try:
                     logger_mp.info(f"Child process {child.pid} name: {child.name()}")
@@ -248,6 +309,7 @@ if __name__ == '__main__':
         logger_mp.info("🔴  Press [q] to stop and exit the program.")
         logger_mp.info("⚠️  IMPORTANT: Please keep your distance and stay safe.")
         READY = True                  # now ready to (1) enter START state
+        logger_mp.info("System initialized, waiting for start signal...")
         while not START and not STOP: # wait for start or stop signal.
             time.sleep(0.033)
             if camera_config['head_camera']['enable_zmq'] and xr_need_local_img:
@@ -256,8 +318,13 @@ if __name__ == '__main__':
 
         logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
         arm_ctrl.speed_gradual_max()
+        logger_mp.info("Arm speed gradually increasing to maximum...")
         # main loop. robot start to follow VR user's motion
+        loop_count = 0
         while not STOP:
+            loop_count += 1
+            if loop_count % 30 == 0:  # Log every 30 iterations (about 1 second at 30Hz)
+                logger_mp.info(f"Main loop iteration: {loop_count}")
             start_time = time.time()
             # get image
             if camera_config['head_camera']['enable_zmq']:
@@ -288,24 +355,37 @@ if __name__ == '__main__':
 
             # get xr's tele data
             tele_data = tv_wrapper.get_tele_data()
-            if (args.ee == "dex3" or args.ee == "inspire_dfx" or args.ee == "inspire_ftp" or args.ee == "brainco") and args.input_mode == "hand":
-                with left_hand_pos_array.get_lock():
-                    left_hand_pos_array[:] = tele_data.left_hand_pos.flatten()
-                with right_hand_pos_array.get_lock():
-                    right_hand_pos_array[:] = tele_data.right_hand_pos.flatten()
-            elif args.ee == "dex1" and args.input_mode == "controller":
-                with left_gripper_value.get_lock():
-                    left_gripper_value.value = tele_data.left_ctrl_triggerValue
-                with right_gripper_value.get_lock():
-                    right_gripper_value.value = tele_data.right_ctrl_triggerValue
-            elif args.ee == "dex1" and args.input_mode == "hand":
-                with left_gripper_value.get_lock():
-                    left_gripper_value.value = tele_data.left_hand_pinchValue
-                with right_gripper_value.get_lock():
-                    right_gripper_value.value = tele_data.right_hand_pinchValue
+            # Log VR raw data (key info for debugging)
+            if loop_count % 10 == 0:  # Log every 10 iterations to avoid spam
+                logger_mp.info(f"=== VR Raw Data ===")
+                logger_mp.info(f"Left wrist - pos: [{tele_data.left_wrist_pose[0,3]:.3f}, {tele_data.left_wrist_pose[1,3]:.3f}, {tele_data.left_wrist_pose[2,3]:.3f}]")
+                logger_mp.info(f"Right wrist - pos: [{tele_data.right_wrist_pose[0,3]:.3f}, {tele_data.right_wrist_pose[1,3]:.3f}, {tele_data.right_wrist_pose[2,3]:.3f}]")
+                if args.input_mode == "hand":
+                    logger_mp.info(f"Left hand pinch: {tele_data.left_hand_pinchValue:.2f}, squeeze: {tele_data.left_hand_squeezeValue:.2f}")
+                    logger_mp.info(f"Right hand pinch: {tele_data.right_hand_pinchValue:.2f}, squeeze: {tele_data.right_hand_squeezeValue:.2f}")
+
+            # Process hand/gripper data (skip in bypass mode)
+            if not args.bypass_dds:
+                if (args.ee == "dex3" or args.ee == "inspire_dfx" or args.ee == "inspire_ftp" or args.ee == "brainco") and args.input_mode == "hand":
+                    with left_hand_pos_array.get_lock():
+                        left_hand_pos_array[:] = tele_data.left_hand_pos.flatten()
+                    with right_hand_pos_array.get_lock():
+                        right_hand_pos_array[:] = tele_data.right_hand_pos.flatten()
+                elif args.ee == "dex1" and args.input_mode == "controller":
+                    with left_gripper_value.get_lock():
+                        left_gripper_value.value = tele_data.left_ctrl_triggerValue
+                    with right_gripper_value.get_lock():
+                        right_gripper_value.value = tele_data.right_ctrl_triggerValue
+                elif args.ee == "dex1" and args.input_mode == "hand":
+                    with left_gripper_value.get_lock():
+                        left_gripper_value.value = tele_data.left_hand_pinchValue
+                    with right_gripper_value.get_lock():
+                        right_gripper_value.value = tele_data.right_hand_pinchValue
+                else:
+                    pass
             else:
-                pass
-            
+                logger_mp.debug("[Bypass mode] Skipping hand/gripper data processing")
+
             # high level control
             if args.input_mode == "controller" and args.motion:
                 # quit teleoperate
@@ -324,18 +404,40 @@ if __name__ == '__main__':
             current_lr_arm_q  = arm_ctrl.get_current_dual_arm_q()
             current_lr_arm_dq = arm_ctrl.get_current_dual_arm_dq()
 
+            # Log current robot state (key info for debugging)
+            if loop_count % 10 == 0:  # Log every 10 iterations to avoid spam
+                logger_mp.info(f"=== Current Robot State ===")
+                logger_mp.info(f"Left arm joints (7):  [{current_lr_arm_q[0]:.3f}, {current_lr_arm_q[1]:.3f}, {current_lr_arm_q[2]:.3f}, {current_lr_arm_q[3]:.3f}, {current_lr_arm_q[4]:.3f}, {current_lr_arm_q[5]:.3f}, {current_lr_arm_q[6]:.3f}]")
+                logger_mp.info(f"Right arm joints (7): [{current_lr_arm_q[7]:.3f}, {current_lr_arm_q[8]:.3f}, {current_lr_arm_q[9]:.3f}, {current_lr_arm_q[10]:.3f}, {current_lr_arm_q[11]:.3f}, {current_lr_arm_q[12]:.3f}, {current_lr_arm_q[13]:.3f}]")
+                logger_mp.info(f"Left arm velocities:  [{current_lr_arm_dq[0]:.3f}, {current_lr_arm_dq[1]:.3f}, {current_lr_arm_dq[2]:.3f}, {current_lr_arm_dq[3]:.3f}, {current_lr_arm_dq[4]:.3f}, {current_lr_arm_dq[5]:.3f}, {current_lr_arm_dq[6]:.3f}]")
+                logger_mp.info(f"Right arm velocities: [{current_lr_arm_dq[7]:.3f}, {current_lr_arm_dq[8]:.3f}, {current_lr_arm_dq[9]:.3f}, {current_lr_arm_dq[10]:.3f}, {current_lr_arm_dq[11]:.3f}, {current_lr_arm_dq[12]:.3f}, {current_lr_arm_dq[13]:.3f}]")
+
             # solve ik using motor data and wrist pose, then use ik results to control arms.
-            time_ik_start = time.time()
             sol_q, sol_tauff  = arm_ik.solve_ik(tele_data.left_wrist_pose, tele_data.right_wrist_pose, current_lr_arm_q, current_lr_arm_dq)
-            time_ik_end = time.time()
-            logger_mp.debug(f"ik:\t{round(time_ik_end - time_ik_start, 6)}")
+
+            # Log IK solution (CRITICAL: This is what gets sent to the robot)
+            if loop_count % 10 == 0:  # Log every 10 iterations
+                logger_mp.info(f"=== IK Solution -> Robot Command ===")
+                logger_mp.info(f"Left arm joints (7):  [{sol_q[0]:.3f}, {sol_q[1]:.3f}, {sol_q[2]:.3f}, {sol_q[3]:.3f}, {sol_q[4]:.3f}, {sol_q[5]:.3f}, {sol_q[6]:.3f}]")
+                logger_mp.info(f"Right arm joints (7): [{sol_q[7]:.3f}, {sol_q[8]:.3f}, {sol_q[9]:.3f}, {sol_q[10]:.3f}, {sol_q[11]:.3f}, {sol_q[12]:.3f}, {sol_q[13]:.3f}]")
+                logger_mp.info(f"Left arm torques:     [{sol_tauff[0]:.2f}, {sol_tauff[1]:.2f}, {sol_tauff[2]:.2f}, {sol_tauff[3]:.2f}, {sol_tauff[4]:.2f}, {sol_tauff[5]:.2f}, {sol_tauff[6]:.2f}]")
+                logger_mp.info(f"Right arm torques:    [{sol_tauff[7]:.2f}, {sol_tauff[8]:.2f}, {sol_tauff[9]:.2f}, {sol_tauff[10]:.2f}, {sol_tauff[11]:.2f}, {sol_tauff[12]:.2f}, {sol_tauff[13]:.2f}]")
+
             arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
 
             # record data
             if args.record:
                 READY = recorder.is_ready() # now ready to (2) enter RECORD_RUNNING state
-                # dex hand or gripper
-                if args.ee == "dex3" and args.input_mode == "hand":
+                # dex hand or gripper (skip in bypass mode)
+                if args.bypass_dds:
+                    left_ee_state = []
+                    right_ee_state = []
+                    left_hand_action = []
+                    right_hand_action = []
+                    current_body_state = []
+                    current_body_action = []
+                    logger_mp.debug("[Bypass mode] Using empty hand/gripper data for recording")
+                elif args.ee == "dex3" and args.input_mode == "hand":
                     with dual_hand_data_lock:
                         left_ee_state = dual_hand_state_array[:7]
                         right_ee_state = dual_hand_state_array[-7:]
@@ -476,7 +578,11 @@ if __name__ == '__main__':
             time_elapsed = current_time - start_time
             sleep_time = max(0, (1 / args.frequency) - time_elapsed)
             time.sleep(sleep_time)
-            logger_mp.debug(f"main process sleep: {sleep_time}")
+            # Log loop frequency periodically
+            if loop_count % 30 == 0:
+                total_loop_time = current_time - start_time + sleep_time
+                actual_freq = 1.0 / total_loop_time if total_loop_time > 0 else 0
+                logger_mp.info(f"Loop freq: {actual_freq:.1f} Hz (target: {args.frequency} Hz)")
 
     except KeyboardInterrupt:
         logger_mp.info("⛔ KeyboardInterrupt, exiting program...")
@@ -488,7 +594,7 @@ if __name__ == '__main__':
             arm_ctrl.ctrl_dual_arm_go_home()
         except Exception as e:
             logger_mp.error(f"Failed to ctrl_dual_arm_go_home: {e}")
-        
+
         try:
             if args.ipc:
                 ipc_server.stop()
@@ -497,7 +603,7 @@ if __name__ == '__main__':
                 listen_keyboard_thread.join()
         except Exception as e:
             logger_mp.error(f"Failed to stop keyboard listener or ipc server: {e}")
-        
+
         try:
             img_client.close()
         except Exception as e:
@@ -509,7 +615,7 @@ if __name__ == '__main__':
             logger_mp.error(f"Failed to close televuer wrapper: {e}")
 
         try:
-            if not args.motion:
+            if not args.motion and not args.bypass_dds:
                 pass
                 # status, result = motion_switcher.Exit_Debug_Mode()
                 # logger_mp.info(f"Exit debug mode: {'Success' if status == 3104 else 'Failed'}")
@@ -521,7 +627,7 @@ if __name__ == '__main__':
                 sim_state_subscriber.stop_subscribe()
         except Exception as e:
             logger_mp.error(f"Failed to stop sim state subscriber: {e}")
-        
+
         try:
             if args.record:
                 recorder.close()
