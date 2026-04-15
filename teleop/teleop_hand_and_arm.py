@@ -332,10 +332,11 @@ if __name__ == '__main__':
                     head_img = img_client.get_head_frame()
                 if xr_need_local_img:
                     tv_wrapper.render_to_xr(head_img)
-            if camera_config['left_wrist_camera']['enable_zmq']:
+            # Safely handle wrist cameras - they may not be configured
+            if 'left_wrist_camera' in camera_config and camera_config['left_wrist_camera']['enable_zmq']:
                 if args.record:
                     left_wrist_img = img_client.get_left_wrist_frame()
-            if camera_config['right_wrist_camera']['enable_zmq']:
+            if 'right_wrist_camera' in camera_config and camera_config['right_wrist_camera']['enable_zmq']:
                 if args.record:
                     right_wrist_img = img_client.get_right_wrist_frame()
 
@@ -493,12 +494,13 @@ if __name__ == '__main__':
                             colors[f"color_{1}"] = head_img.bgr[:, camera_config['head_camera']['image_shape'][1]//2:]
                         else:
                             logger_mp.warning("Head image is None!")
-                        if camera_config['left_wrist_camera']['enable_zmq']:
+                        # Safely handle wrist cameras - they may not be configured
+                        if 'left_wrist_camera' in camera_config and camera_config['left_wrist_camera']['enable_zmq']:
                             if left_wrist_img is not None:
                                 colors[f"color_{2}"] = left_wrist_img.bgr
                             else:
                                 logger_mp.warning("Left wrist image is None!")
-                        if camera_config['right_wrist_camera']['enable_zmq']:
+                        if 'right_wrist_camera' in camera_config and camera_config['right_wrist_camera']['enable_zmq']:
                             if right_wrist_img is not None:
                                 colors[f"color_{3}"] = right_wrist_img.bgr
                             else:
@@ -508,12 +510,13 @@ if __name__ == '__main__':
                             colors[f"color_{0}"] = head_img
                         else:
                             logger_mp.warning("Head image is None!")
-                        if camera_config['left_wrist_camera']['enable_zmq']:
+                        # Safely handle wrist cameras - they may not be configured
+                        if 'left_wrist_camera' in camera_config and camera_config['left_wrist_camera']['enable_zmq']:
                             if left_wrist_img is not None:
                                 colors[f"color_{1}"] = left_wrist_img.bgr
                             else:
                                 logger_mp.warning("Left wrist image is None!")
-                        if camera_config['right_wrist_camera']['enable_zmq']:
+                        if 'right_wrist_camera' in camera_config and camera_config['right_wrist_camera']['enable_zmq']:
                             if right_wrist_img is not None:
                                 colors[f"color_{2}"] = right_wrist_img.bgr
                             else:
